@@ -45,7 +45,7 @@
   });
 
   const ready = request('ui/initialize', {
-    appInfo: { name: 'VibeCraft Turn Lens', version: '0.1.0' },
+    appInfo: { name: 'VibeCraft Turn Lens', version: '0.2.0' },
     appCapabilities: {},
     protocolVersion: '2026-01-26',
   }).then(({ hostCapabilities: capabilities, hostContext }) => {

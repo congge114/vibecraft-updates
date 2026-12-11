@@ -1,12 +1,59 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordHookEdit } from '../lib/review-store.mjs';
 import { startStandaloneServer } from '../sidecars/turn-lens/main.mjs';
+import { checkOverviewUpdate, installOverviewUpdate } from '../scripts/overview-updates.mjs';
+
+test('Overview selects stable updates and only installs the checked tag and version', async () => {
+  const target = mkdtempSync(join(tmpdir(), 'vibecraft-update-test-'));
+  const commit = 'a'.repeat(40);
+  const otherCommit = 'b'.repeat(40);
+  const manifest = version => JSON.stringify({ name: 'vibecraft', version });
+  let observedCommit = otherCommit;
+  let artifactVersion = '0.10.0';
+  let installs = 0;
+  let refs = '';
+  const command = async (name, args) => {
+    if (args[0] === 'ls-remote') {
+      assert.equal(args.at(-1), 'https://github.com/congge114/vibecraft-updates.git');
+      return { stdout: refs };
+    }
+    if (args[0] === 'clone') {
+      assert.equal(args[args.indexOf('--branch') + 1], 'v0.10.0');
+      writeFileSync(join(args.at(-1), 'plugin.json'), manifest(artifactVersion));
+    } else if (args.includes('rev-parse')) {
+      return { stdout: observedCommit };
+    } else if (name === 'agy' && args[1] === 'install') {
+      installs++;
+      writeFileSync(join(target, 'plugin.json'), readFileSync(join(args[2], 'plugin.json')));
+    }
+    return { stdout: '' };
+  };
+  try {
+    writeFileSync(join(target, 'plugin.json'), manifest('0.9.0'));
+    const options = { command, target };
+    assert.match((await checkOverviewUpdate(options)).message, /还没有发布版本/);
+    refs = `${otherCommit}\trefs/tags/v1.0.0-beta.1\n${commit}\trefs/tags/v0.10.0\n${otherCommit}\trefs/tags/v0.9.0\n`;
+    const { release } = await checkOverviewUpdate(options);
+    assert.equal(release.tag, 'v0.10.0');
+    await assert.rejects(installOverviewUpdate(release, options), /标签已变动/);
+    observedCommit = commit;
+    artifactVersion = '0.11.0';
+    await assert.rejects(installOverviewUpdate(release, options), /版本与发布标签不一致/);
+    assert.equal(installs, 0);
+    artifactVersion = '0.10.0';
+    assert.match(await installOverviewUpdate(release, options), /已安装 v0.10.0/);
+    assert.equal(installs, 1);
+    assert.match((await checkOverviewUpdate(options)).message, /已是最新版本/);
+  } finally {
+    rmSync(target, { recursive: true, force: true });
+  }
+});
 
 test('Turn Lens MCP App serves the right-pane UI and refreshes the requested conversation', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vibecraft-mcp-'));

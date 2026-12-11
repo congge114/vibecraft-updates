@@ -61,7 +61,7 @@ export function createTurnLensHandlers({
   getDefaultConversationId = () => env.ANTIGRAVITY_CONVERSATION_ID || '',
   fetchImpl = globalThis.fetch,
 } = {}) {
-  const version = env.VIBECRAFT_VERSION || '0.1.0';
+  const version = env.VIBECRAFT_VERSION || '0.2.0';
   const inflightReviews = new Map();
 
   const handlers = {

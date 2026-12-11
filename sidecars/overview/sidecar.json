@@ -1,0 +1,7 @@
+{
+  "command": "node",
+  "args": ["../../scripts/overview.mjs"],
+  "restart_policy": "on-failure",
+  "display_name": "VibeCraft 总览",
+  "description": "在 Antigravity 右侧总览同步当前会话的改动摘要与评分。"
+}
