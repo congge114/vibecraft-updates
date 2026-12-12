@@ -1,0 +1,17 @@
+{
+  "name": "vibecraft",
+  "version": "0.3.0",
+  "description": "查看本地 Git 改动、双轴代码评分和逐文件差异。",
+  "requires_local_executor": true,
+  "skills": "./skills/",
+  "mcpServers": "./codex-mcp.json",
+  "interface": {
+    "displayName": "VibeCraft",
+    "shortDescription": "右栏 Git 改动审查",
+    "longDescription": "查看当前 Git 工作区的改动摘要、双轴评分、审查建议和逐文件差异。",
+    "developerName": "congge114",
+    "category": "Productivity",
+    "capabilities": ["Read"],
+    "defaultPrompt": ["用 VibeCraft 查看当前项目的 Git 改动"]
+  }
+}

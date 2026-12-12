@@ -13,6 +13,11 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const cur = argv[i];
     if (cur.startsWith('--')) {
+      const eq = cur.indexOf('=');
+      if (eq > 2) {
+        args[cur.slice(2, eq)] = cur.slice(eq + 1);
+        continue;
+      }
       const key = cur.slice(2);
       const next = argv[i + 1];
       if (!next || next.startsWith('--')) {
@@ -111,11 +116,17 @@ async function main() {
     if ((!conversationId && !artifactDirectoryPath) || !turnKey) {
       throw new Error('save-review requires --conversation-id (or --artifact-dir) and --turn-key');
     }
-    const raw = args.file
+    if (args.file === true) {
+      throw new Error('save-review --file requires a valid file path');
+    }
+    const raw = typeof args.file === 'string' && args.file.trim()
       ? readFileSync(resolve(args.file), 'utf8')
       : await readStdin();
     const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
     const parsed = JSON.parse(cleaned);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('save-review expects a JSON object payload');
+    }
     const saved = saveTurnReview({
       conversationId,
       artifactDirectoryPath,

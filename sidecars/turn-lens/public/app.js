@@ -180,14 +180,33 @@
     ].join('\n');
   }
 
+  async function copyText(text) {
+    const value = String(text ?? '');
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch { /* Fallback below. */ }
+    }
+    try {
+      const area = document.createElement('textarea');
+      area.value = value;
+      area.setAttribute('readonly', '');
+      area.style.cssText = 'position:fixed;inset:-9999px;opacity:0';
+      document.body.append(area);
+      area.select();
+      const ok = Boolean(document.execCommand?.('copy'));
+      area.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
   async function sendToCurrentAgent(prompt, successToast) {
     if (!window.sidecar?.agent?.sendMessage || !state.conversationId) {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(prompt);
-        showToast('独立预览模式：已将指令复制到剪贴板');
-      } else {
-        showToast('当前环境不支持直发 Agent，请在对话中手动发起');
-      }
+      const ok = await copyText(prompt);
+      showToast(ok ? '已将重构指令复制到剪贴板' : '剪贴板写入受限，请手动复制该重构指令');
       return;
     }
     try {
@@ -247,7 +266,7 @@
       const filesTag = turn.files?.length
         ? ` · ${turn.files.length} 文件 (+${turn.totalAdded || 0}/-${turn.totalRemoved || 0})`
         : ' · 无改动';
-      const label = `第 ${turn.turnIndex} 轮${filesTag}`;
+      const label = `${mcp?.codex ? '工作区' : `第 ${turn.turnIndex} 轮`}${filesTag}`;
       els.turnSelect.append(el('option', { value: turn.turnKey, text: label }));
     }
     els.turnSelect.value = state.selectedTurnKey || state.latestEditedTurnKey || state.turns.at(-1).turnKey;
@@ -300,12 +319,19 @@
               })
             : el('div', { className: 'finding-loc', text: loc }))
         : null;
-      const actions = item.refactorPrompt && !mcp
+      const actions = item.refactorPrompt
         ? [el('button', {
             type: 'button',
             className: 'link-action',
-            text: '让 Agent 按此重构',
-            onclick: () => sendToCurrentAgent(item.refactorPrompt, '已把精准重构指令发送给当前对话 Agent'),
+            text: mcp ? '复制重构指令' : '让 Agent 按此重构',
+            onclick: async () => {
+              if (mcp) {
+                const ok = await copyText(item.refactorPrompt);
+                showToast(ok ? '已复制重构指令' : '复制失败，请手动复制');
+                return;
+              }
+              await sendToCurrentAgent(item.refactorPrompt, '已把精准重构指令发送给当前对话 Agent');
+            },
           })]
         : [];
       els.findingsList.append(
@@ -424,13 +450,26 @@
     renderFiles(turn.turnKey, files, activeReview.fileNotes && typeof activeReview.fileNotes === 'object' ? activeReview.fileNotes : {});
   }
 
+  const PROD_CODE_RE = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|swift|c|cc|cpp|cxx|h|hpp|cs|rb|php|vue|svelte|sh|bash|zsh|ps1)$/i;
+  const TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|fixtures?|mocks?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+
+  function countProductionLines(files) {
+    let total = 0;
+    for (const f of Array.isArray(files) ? files : []) {
+      const name = String(f?.relPath || f?.path || '').replace(/\\/g, '/');
+      if (!PROD_CODE_RE.test(name) || TEST_PATH_RE.test(name)) continue;
+      total += (f.addedLines || 0) + (f.removedLines || 0);
+    }
+    return total;
+  }
+
   function maybeTriggerSilentByok(turns, settings) {
     if (!settings || settings.reviewMode !== 'byok-silent' || !settings.byokReady || state.reviewBusy) {
       return;
     }
     const latest = turns.at(-1);
     if (!latest || latest.review || !latest.finalizedAt || latest.editConfidence === 'unconfirmed' || !latest.files?.length) return;
-    const changed = (latest.totalAdded || 0) + (latest.totalRemoved || 0);
+    const changed = countProductionLines(latest.files);
     if (changed < (settings.minChangedLinesForAuto ?? 6)) return;
     const dedupeKey = `${state.conversationId}:${computeEditSignature(latest)}`;
     if (state.autoByokTriggered.has(dedupeKey)) return;
@@ -596,6 +635,65 @@
     }
   });
 
+  function initWorkspaceAudit() {
+    const panel = $('workspace-audit');
+    const form = $('workspace-audit-form');
+    const mode = $('workspace-audit-mode');
+    const input = $('workspace-audit-input');
+    const button = $('workspace-audit-submit');
+    const status = $('workspace-audit-status');
+    const report = $('workspace-audit-report');
+    const actions = $('workspace-audit-actions');
+    const copyBtn = $('workspace-audit-copy');
+    const clearBtn = $('workspace-audit-clear');
+    const fields = {
+      all: ['审查整个项目', ''],
+      file: ['审查这个文件', '文件相对路径，例如 src/app.js'],
+      business: ['解释业务代码', '描述一个业务，例如订单如何退款'],
+    };
+    copyBtn?.addEventListener('click', async () => {
+      const ok = await copyText(report.textContent || '');
+      showToast(ok ? '已复制审查结果' : '复制失败');
+    });
+    clearBtn?.addEventListener('click', () => {
+      report.textContent = '';
+      report.hidden = true;
+      if (actions) actions.hidden = true;
+      status.hidden = true;
+    });
+    mode.addEventListener('change', () => {
+      const [label, hint] = fields[mode.value];
+      button.textContent = label;
+      input.value = '';
+      input.hidden = !hint;
+      input.required = Boolean(hint);
+      input.placeholder = hint;
+      input.setAttribute('aria-label', hint);
+    });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (button.disabled) return;
+      button.disabled = mode.disabled = input.disabled = true;
+      status.hidden = false;
+      status.textContent = '正在审查，完成后报告会显示在这里…';
+      report.hidden = true;
+      if (actions) actions.hidden = true;
+      try {
+        report.textContent = await mcp.auditWorkspace(mode.value, input.value.trim());
+        report.hidden = !report.textContent;
+        if (actions) actions.hidden = !report.textContent;
+        status.hidden = true;
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        button.disabled = mode.disabled = input.disabled = false;
+      }
+    });
+    function sync() { panel.hidden = !mcp.conversationId; }
+    sync();
+    window.addEventListener('vibecraft-timeline', sync);
+  }
+
   async function init() {
     if (mcp) {
       els.settingsBtn.hidden = true;
@@ -604,21 +702,41 @@
       const title = els.emptyState.querySelector('.empty-title');
       const description = els.emptyState.querySelector('.empty-desc');
       const emptyDescription = description.textContent.trim();
+      const workspaceInput = mcp.codex ? el('input', {
+        type: 'text', placeholder: '项目绝对路径', 'aria-label': '项目绝对路径',
+        className: 'text-input',
+      }) : null;
+      if (mcp.codex) {
+        initWorkspaceAudit();
+        els.turnSelect.setAttribute('aria-label', '工作区改动');
+        els.refreshBtn.setAttribute('aria-label', '刷新工作区改动');
+        els.refreshBtn.title = '刷新工作区改动';
+        els.liveDot.title = '实时同步工作区改动';
+        document.querySelector('#highlights-title').textContent = '工作区改动拆解';
+      }
       const attach = el('button', {
         type: 'button',
         className: 'btn-secondary',
-        text: '加载当前会话',
+        text: mcp.codex ? '加载当前项目' : '加载当前会话',
         onclick: async () => {
-          try { await mcp.requestCurrentConversation(); }
+          try {
+            const path = workspaceInput?.value.trim();
+            if (path) await mcp.loadWorkspace(path);
+            else await mcp.requestCurrentConversation();
+          }
           catch (error) { showToast(error.message); }
         },
       });
+      if (workspaceInput) els.emptyState.append(workspaceInput);
       els.emptyState.append(attach);
       function syncConversation() {
         const id = mcp.conversationId;
         attach.hidden = Boolean(id);
-        title.textContent = id ? '本会话还没有代码改动' : '加载当前会话的改动';
-        description.textContent = id ? emptyDescription : '加载后可在这里查看改动摘要、评分和逐文件差异。';
+        if (workspaceInput) workspaceInput.hidden = Boolean(id);
+        title.textContent = mcp.codex
+          ? (id ? '工作区没有待提交改动' : '加载当前项目的改动')
+          : (id ? '本会话还没有代码改动' : '加载当前会话的改动');
+        description.textContent = id && !mcp.codex ? emptyDescription : '加载后可在这里查看改动摘要、评分和逐文件差异。';
         if (id !== state.conversationId) {
           Object.assign(state, { conversationId: id, selectedTurnKey: '', latestEditedTurnKey: '', etag: '' });
           state.openDiffKeys.clear();
@@ -652,7 +770,7 @@
     await pollTimeline(true);
     setInterval(() => {
       if (!document.hidden) void pollTimeline(false);
-    }, 2500);
+    }, mcp?.codex ? 6000 : 2500);
   }
 
   void init();

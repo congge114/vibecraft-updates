@@ -62,13 +62,35 @@ npm run uninstall:plugin
 
 ### 直接在 Antigravity 右侧总览查看
 
-在 macOS 上使用 Node.js 22+。当 Antigravity 已开放本机调试接口时（例如通过 Agy Powertools 启动），从项目运行 `npm run overview`。打开会话右侧的「总览」即可看到最近一轮改动的摘要、双轴评分、改动要点、审查建议和文件明细。同步会持续随会话和改动更新，可按 Ctrl+C 结束并移除卡片。
+使用 Node.js 22+（核心插件兼容 Node.js 20+）。当 Antigravity 已开放本机调试接口时（例如通过 Agy Powertools 启动），从项目运行 `npm run overview`（默认自动适配 macOS / Windows / Linux 的 `DevToolsActivePort` 路径，也可用 `ANTIGRAVITY_CDP_PORT_FILE` 覆盖）。打开会话右侧的「总览」即可看到最近一轮改动的摘要、双轴评分、改动要点、审查建议和文件明细。同步会持续随会话和改动更新，可按 Ctrl+C 结束并移除卡片。
 
 若已安装本插件，可让 Antigravity 管理同步进程。在 `~/.gemini/config/config.json` 的 `sidecars` 对象中加入 `"vibecraft/overview": { "enabled": true }`。本机调试接口的位置可用 `ANTIGRAVITY_CDP_PORT_FILE` 指定。
 
 卡片底部的「检查更新」读取 [vibecraft-updates](https://github.com/congge114/vibecraft-updates) 发布的稳定版本标签。选择并确认安装后，插件会暂存并校验该版本，再通过 `agy plugin install` 更新本机插件。此操作需要本机可用的 Git 和 `agy` 命令。安装完成后重启 Antigravity 加载新版本。
 
 总览卡片挂在 Antigravity 的原生滚动区，样式和内容独立于 PowerTools 的进度、限额等组件。
+
+### 在 Codex 桌面版右侧查看
+
+在 macOS 上，可通过 `node scripts/codex-daily.mjs`（或自定义启动器，支持用 `VIBECRAFT_CODEX_PROFILE` 指定默认配置目录）经由本机调试管道启动官方 Codex / ChatGPT 应用并挂载右侧总览卡片。启动前先完全退出使用同一配置目录的实例，打开对话右侧「更改／来源」区域即可看到 VibeCraft。
+
+Codex 卡片显示当前 Git 工作区的改动。关联已登记的本地 Git 项目后，可审查整个项目、审查指定文件或按业务描述解释代码，报告由 Codex CLI 生成。AGY 卡片按会话轮次展示改动，工作区审查由 AGY CLI 执行。
+
+官方 Codex 更新后，重新通过快捷方式启动即可使用更新后的应用。VibeCraft 卡片的「检查更新」会读取更新仓库。Codex 总览会安装到本机运行目录，重开对应启动器后生效。AGY 通过 `agy plugin install` 安装，重启 Antigravity 后生效。若官方应用更新了右栏结构，卡片可能需要 VibeCraft 发布适配版。
+
+**独立插件标签页**
+
+
+在本仓库运行以下命令，安装 Codex 本地插件。
+
+```bash
+codex plugin marketplace add "$PWD"
+codex plugin add vibecraft@vibecraft-local
+```
+
+打开新会话，在右侧「新建标签页 → 更多工具」中选择「VibeCraft 改动解释」。填写项目绝对路径即可读取本地 Git 改动，也可以在会话里发送「用 VibeCraft 查看当前项目的 Git 改动」。面板显示工作区的待提交改动、双轴评分、审查建议和逐文件差异。
+
+本地预览可运行 `node scripts/codex-preview.mjs`，将打印出的地址打开在 Codex 右侧内置浏览器。
 
 ```bash
 # 运行完整单元与接口冒烟测试

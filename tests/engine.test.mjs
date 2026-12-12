@@ -5,9 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { PLUGIN_ROOT } from '../lib/paths.mjs';
+import { PLUGIN_ROOT, isPathInside } from '../lib/paths.mjs';
 import { createSettingsStore, validateBaseUrl } from '../lib/settings.mjs';
-import { cleanUserText, extractToolEdits, parseTranscriptTurns } from '../lib/transcript-parser.mjs';
+import { cleanUserText, extractToolEdits, isEditToolCall, parseTranscriptTurns } from '../lib/transcript-parser.mjs';
 import { analyzeTurnCraft, isAnalyzableCodeFile } from '../lib/craft-analyzer.mjs';
 import { finalizeHookTurn, loadConversationTimeline, recordHookEdit, saveTurnReview } from '../lib/review-store.mjs';
 import { buildLocalFallbackReview, normalizeReviewPayload, requestByokReview } from '../lib/ai-reviewer.mjs';
@@ -315,9 +315,38 @@ test('review-store + hook flow + save-review CLI integrate end-to-end', () => {
     }));
     assert.deepEqual(postAgain, {});
 
-    const timeline = loadConversationTimeline({ conversationId: convId, workspaceRoot: repoDir, artifactDirectoryPath: brainDir, env });
+    const timeline = loadConversationTimeline({ conversationId: convId, workspaceRoot: '', artifactDirectoryPath: brainDir, env });
     assert.equal(timeline.turns.length, 1);
+    assert.equal(timeline.workspaceRoot, repoDir, 'loadConversationTimeline should infer persisted workspaceRoot');
     assert.equal(timeline.turns[0].review.headline, '新增轻量加法工具函数');
+
+    // PreInvocation must stay silent on casual chat and inject only on explicit Turn Lens / audit intents
+    const preCasual = JSON.parse(execFileSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'hook.mjs'), 'PreInvocation'], {
+      input: JSON.stringify({ conversationId: convId, invocationNum: 1, lastUserInput: '你好，今天天气怎么样' }),
+      env,
+      encoding: 'utf8',
+    }));
+    assert.deepEqual(preCasual, {});
+
+    const preExplicit = JSON.parse(execFileSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'hook.mjs'), 'PreInvocation'], {
+      input: JSON.stringify({ conversationId: convId, invocationNum: 1, lastUserInput: '在右栏打开 VibeCraft 改动解释' }),
+      env,
+      encoding: 'utf8',
+    }));
+    assert.equal(preExplicit.injectSteps?.length, 1);
+    assert.match(preExplicit.injectSteps[0].systemMessage.systemMessage, new RegExp(convId));
+
+    // SessionStart should persist workspaceRoot for a brand-new 0-edit conversation
+    const freshConvId = '33333333-4444-5555-6666-777777777777';
+    const freshBrain = join(appData, 'brain', freshConvId);
+    mkdirSync(freshBrain, { recursive: true });
+    execFileSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'hook.mjs'), 'SessionStart'], {
+      input: JSON.stringify({ conversationId: freshConvId, artifactDirectoryPath: freshBrain, workspacePaths: [repoDir] }),
+      env,
+      encoding: 'utf8',
+    });
+    const freshTimeline = loadConversationTimeline({ conversationId: freshConvId, artifactDirectoryPath: freshBrain, env });
+    assert.equal(freshTimeline.workspaceRoot, repoDir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -540,6 +569,147 @@ test('P1 failed edits do not resurrect from transcript and invalid turnKey is re
       review: { headline: 'invalid' },
       env,
     }), (err) => err.status === 404);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Audit regression: edit_file Edits[], dryRun apply_edits, --link uninstall, regex comments, and hook-mode line scoping', () => {
+  // 1. edit_file Edits[] & apply_edits dryRun / JSON string edits
+  const multi = extractToolEdits({
+    name: 'edit_file',
+    args: {
+      Path: '/repo/src/m.js',
+      Edits: [
+        { Target: 'a = 1;\n', Replacement: 'a = 2;\n' },
+        { Target: 'b = 1;\n', Replacement: 'b = 2;\n' },
+      ],
+    },
+  }, '/repo');
+  assert.equal(multi.length, 2);
+  assert.equal(isEditToolCall({ name: 'mcp_agy-fast_fast_apply_edits', args: { dryRun: true, edits: [] } }), false);
+  assert.deepEqual(extractToolEdits({
+    name: 'mcp_agy-fast_fast_apply_edits',
+    args: { dryRun: true, edits: [{ path: 'src/a.js', create: 'x' }] },
+  }, '/repo'), []);
+  const strEdits = extractToolEdits({
+    name: 'mcp_agy-fast_fast_apply_edits',
+    args: { edits: JSON.stringify([{ path: 'src/s.js', create: 'export const s = 1;\n' }]) },
+  }, '/repo');
+  assert.equal(strEdits.length, 1);
+
+  // 2. isPathInside handles ..tmp prefix cleanly & --link can uninstall/reinstall
+  const dir = makeTempDir('vibecraft-audit-');
+  try {
+    const repo = join(dir, 'repo');
+    const home = join(dir, 'home');
+    const target = join(home, '.gemini', 'config', 'plugins', 'vibecraft');
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(repo, 'plugin.json'), JSON.stringify({ name: 'vibecraft', version: '0.2.0' }));
+    assert.equal(isPathInside(repo, join(repo, '..tmp')), true);
+    assert.throws(() => assertSafeTargetDir(join(repo, '..tmp'), { repoRoot: repo, home }), /source repository/);
+
+    if (process.platform !== 'win32') {
+      assert.match(runInstaller({ argv: ['--link'], targetDir: target, repoRoot: repo, home }), /Linked/);
+      assert.match(runInstaller({ argv: ['--link'], targetDir: target, repoRoot: repo, home }), /Linked/);
+      assert.match(runInstaller({ argv: ['--uninstall'], targetDir: target, repoRoot: repo, home }), /Uninstalled/);
+    }
+
+    // 3. Hook-mode diff without @@ header locates snippet lines & skips untouched legacy functions + regex literals
+    const codeFile = join(repo, 'regex.js');
+    const legacyLines = [
+      'export function legacyGiant(x) {',
+      '  const urlRe = /^file:\\/\\//i;',
+      '  const slashRe = /(?![/*])/;',
+      ...Array.from({ length: 80 }, (_, idx) => `  const v${idx} = x + ${idx};`),
+      '  return v0;',
+      '}',
+      'export function smallEdited(y) {',
+      '  const updated = y + 42;',
+      '  return updated;',
+      '}',
+    ];
+    writeFileSync(codeFile, legacyLines.join('\n') + '\n');
+    const scoped = analyzeTurnCraft({
+      workspaceRoot: repo,
+      preferRecordedDiff: true,
+      files: [{
+        path: codeFile,
+        relPath: 'regex.js',
+        action: 'edit',
+        addedLines: 2,
+        removedLines: 1,
+        diffPreview: '-  return y;\n+  const updated = y + 42;\n+  return updated;\n+}',
+        snippets: [{ targetSnippet: '  return y;', replacementSnippet: '  const updated = y + 42;\n  return updated;' }],
+      }],
+    });
+    assert.equal(scoped.findings.length, 0, 'untouched giant legacy function with regex literals must not be blamed');
+
+    // Pure deletion edit should not blame whole file
+    const delOnly = analyzeTurnCraft({
+      workspaceRoot: repo,
+      preferRecordedDiff: true,
+      files: [{
+        path: codeFile,
+        relPath: 'regex.js',
+        action: 'edit',
+        addedLines: 0,
+        removedLines: 2,
+        diffPreview: '-  const dead = 1;',
+        snippets: [{ targetSnippet: '  const dead = 1;', replacementSnippet: '' }],
+      }],
+    });
+    assert.equal(delOnly.findings.length, 0, 'pure deletion must not flag untouched functions');
+
+    // 4. validateBaseUrl rejects query/hash consistently
+    assert.throws(() => validateBaseUrl('https://api.openai.com/v1?key=abc'), /查询参数/);
+    assert.throws(() => validateBaseUrl('https://api.openai.com/v1#frag'), /锚点/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('craft-analyzer expanded rules detect diverse smells and prevent one rule from crowding out others', () => {
+  const dir = makeTempDir('vibecraft-rules-');
+  try {
+    const sample = join(dir, 'smells.js');
+    writeFileSync(sample, [
+      'export async function loadData(a, b, c, d, e, f) {',
+      '  const raw = readFileSync(a, "utf8");',
+      '  const msg1 = "https://api.example.com/v1/orders";',
+      '  const msg2 = "https://api.example.com/v1/orders";',
+      '  const msg3 = "https://api.example.com/v1/orders";',
+      '  try { JSON.parse(raw); } catch (err) {}',
+      '  el.innerHTML = raw;',
+      '  const label = a ? (b ? "x" : "y") : "z";',
+      '  if (a && b && c && d && e) return label;',
+      '  if (a === 1) return msg1;',
+      '  else if (a === 2) return msg2;',
+      '  else if (a === 3) return msg3;',
+      '  else if (a === 4) return "d";',
+      '  else if (a === 5) return "e";',
+      '  // TODO: clean up later',
+      '}',
+      'export class StatelessHelper {',
+      '  format(x) { return String(x).trim(); }',
+      '}',
+    ].join('\n') + '\n');
+
+    const res = analyzeTurnCraft({
+      workspaceRoot: dir,
+      files: [{ path: sample, relPath: 'smells.js', action: 'create', addedLines: 19, removedLines: 0 }],
+    });
+    const titles = new Set(res.findings.map(f => f.title));
+    assert.ok(titles.has('函数位置参数过多'), `missing param count rule: ${[...titles]}`);
+    assert.ok(titles.has('异步函数中混用同步阻塞调用'), `missing async sync-io rule: ${[...titles]}`);
+    assert.ok(titles.has('空 catch 块静默吞掉异常'), `missing empty catch rule: ${[...titles]}`);
+    assert.ok(titles.has('高危动态执行或原生 HTML 注入'), `missing innerHTML rule: ${[...titles]}`);
+    assert.ok(titles.has('长条件分支链'), `missing else-if chain rule: ${[...titles]}`);
+    assert.ok(titles.has('重复硬编码字面量'), `missing duplicate literal rule: ${[...titles]}`);
+    assert.ok(titles.has('无状态单方法空壳类'), `missing stateless wrapper class rule: ${[...titles]}`);
+    assert.ok(titles.has('存在未收口的 TODO / FIXME 标记'), `missing TODO rule: ${[...titles]}`);
+    assert.ok(titles.has('单行条件判断过于复杂') || titles.has('嵌套三元表达式影响可读性'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

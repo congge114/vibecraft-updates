@@ -1,0 +1,10 @@
+{
+  "name": "vibecraft-local",
+  "interface": { "displayName": "VibeCraft 本地插件" },
+  "plugins": [{
+    "name": "vibecraft",
+    "source": { "source": "local", "path": "./" },
+    "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+    "category": "Productivity"
+  }]
+}

@@ -13,8 +13,9 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
+import { basename, dirname, join, parse, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isPathInside } from '../lib/paths.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, '..');
@@ -38,12 +39,21 @@ const INCLUDE_PATHS = [
 ];
 
 function canonical(p) {
-  try { return realpathSync(p); } catch { return resolve(p); }
+  const abs = resolve(p);
+  try { return realpathSync(abs); } catch {}
+  const suffix = [];
+  let cur = abs;
+  for (;;) {
+    const parent = dirname(cur);
+    if (parent === cur) return abs;
+    suffix.unshift(basename(cur));
+    cur = parent;
+    try { return join(realpathSync(cur), ...suffix); } catch {}
+  }
 }
 
 function isSameOrAncestor(ancestor, descendant) {
-  const rel = relative(ancestor, descendant);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return isPathInside(ancestor, descendant, { allowEqual: true });
 }
 
 function isSymlink(p) {
@@ -65,21 +75,26 @@ export function assertSafeTargetDir(targetDir, { repoRoot = REPO_ROOT, home = ho
   const resolvedTarget = resolve(targetDir);
   const realRepo = canonical(repoRoot);
   const realHome = canonical(home);
-  const realTarget = canonical(resolvedTarget);
   const rootPath = parse(resolvedTarget).root;
+  const linkEntry = isSymlink(resolvedTarget);
+  // For symlinks, check the link's own location (parent realpath + link name) rather than dereferencing its target,
+  // so --link installs pointing to repoRoot can still be safely unlinked/reinstalled.
+  const locationPath = linkEntry
+    ? join(canonical(dirname(resolvedTarget)), basename(resolvedTarget))
+    : canonical(resolvedTarget);
 
-  if (resolvedTarget === rootPath || realTarget === parse(realTarget).root) {
+  if (resolvedTarget === rootPath || locationPath === parse(locationPath).root) {
     throw new Error(`Refusing to modify filesystem root: ${resolvedTarget}`);
   }
-  if (resolvedTarget === resolve(home) || realTarget === realHome) {
+  if (resolvedTarget === resolve(home) || locationPath === realHome) {
     throw new Error(`Refusing to modify home directory: ${resolvedTarget}`);
   }
   // Reject installing onto or deleting the source repo itself, any ancestor of it, or any path inside it.
-  if (isSameOrAncestor(realTarget, realRepo) || isSameOrAncestor(realRepo, realTarget)) {
+  if (isSameOrAncestor(locationPath, realRepo) || isSameOrAncestor(realRepo, locationPath)) {
     throw new Error(`Refusing unsafe target inside or containing source repository: ${resolvedTarget}`);
   }
 
-  if (isSymlink(resolvedTarget)) {
+  if (linkEntry) {
     return { resolvedTarget, kind: 'symlink' };
   }
   if (!existsSync(resolvedTarget)) {

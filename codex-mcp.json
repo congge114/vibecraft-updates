@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "vibecraft": {
+      "command": "node",
+      "args": ["./scripts/turn-lens-mcp.mjs", "--codex"],
+      "cwd": "."
+    }
+  }
+}

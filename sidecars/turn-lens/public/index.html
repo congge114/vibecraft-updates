@@ -36,6 +36,24 @@
     </header>
 
     <main id="main" class="main">
+      <section id="workspace-audit" class="summary-block" aria-labelledby="workspace-audit-title" hidden>
+        <h2 id="workspace-audit-title" class="block-title">代码审查</h2>
+        <form id="workspace-audit-form" class="audit-form">
+          <select id="workspace-audit-mode" class="text-input" aria-label="审查范围">
+            <option value="all">整个项目</option>
+            <option value="file">指定文件</option>
+            <option value="business">按业务描述</option>
+          </select>
+          <input id="workspace-audit-input" class="text-input" maxlength="2000" hidden>
+          <button id="workspace-audit-submit" class="btn-primary" type="submit">审查整个项目</button>
+        </form>
+        <p id="workspace-audit-status" class="inline-status" role="status" hidden></p>
+        <div id="workspace-audit-report" class="audit-report" aria-label="审查报告" hidden></div>
+        <div id="workspace-audit-actions" class="finding-actions" hidden>
+          <button id="workspace-audit-copy" class="link-action" type="button">复制结果</button>
+          <button id="workspace-audit-clear" class="link-action" type="button">清空</button>
+        </div>
+      </section>
       <section id="empty-state" class="empty-state">
         <h1 class="empty-title">本会话还没有代码改动</h1>
         <p class="empty-desc">

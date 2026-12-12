@@ -965,3 +965,15 @@ summary:focus-visible {
   text-align: center;
   z-index: 30;
 }
+
+.audit-form {
+  display: grid;
+  gap: 8px;
+  margin-block: 8px;
+}
+.audit-report {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.55;
+}

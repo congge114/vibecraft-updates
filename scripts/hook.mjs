@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 import { isValidConversationId, PLUGIN_ROOT } from '../lib/paths.mjs';
 import { createSettingsStore } from '../lib/settings.mjs';
-import { finalizeHookTurn, loadConversationTimeline, recordHookEdit } from '../lib/review-store.mjs';
+import { cleanUserText } from '../lib/transcript-parser.mjs';
+import { finalizeHookTurn, loadConversationTimeline, recordConversationWorkspace, recordHookEdit } from '../lib/review-store.mjs';
 import { countProductionChangedLines, evaluateInlineCardInjection, syncTurnReviewArtifact } from '../lib/review-presenter.mjs';
 
 const eventName = process.argv[2] || 'PostToolUse';
+const TURN_LENS_INTENT_RE = /vibecraft|turn[\s-]?lens|改动解释|右栏|右侧栏|侧边栏|打开.*(?:审查|改动|面板|解释)|审核|检测代码|审查代码|检查代码/i;
 
 function writeOutput(obj) {
   try {
@@ -25,11 +27,31 @@ function trySyncArtifact(opts) {
   }
 }
 
+function loadLatestHookTimeline(payload) {
+  return loadConversationTimeline({
+    conversationId: payload.conversationId,
+    artifactDirectoryPath: payload.artifactDirectoryPath,
+    transcriptPath: payload.transcriptPath,
+    workspaceRoot: payload.cwd || payload.workspacePaths?.[0] || '',
+    onlyLatest: true,
+  });
+}
+
 function handleEvent(name, payload) {
   if (!payload || typeof payload !== 'object') return {};
 
+  if (name === 'SessionStart') {
+    recordConversationWorkspace(payload);
+    return {};
+  }
+
   if (name === 'PreInvocation') {
+    if (payload.invocationNum <= 1) {
+      recordConversationWorkspace(payload);
+    }
     if (payload.invocationNum > 1 || !isValidConversationId(payload.conversationId)) return {};
+    const userText = cleanUserText(payload.lastUserInput ?? payload.last_user_input ?? '');
+    if (!TURN_LENS_INTENT_RE.test(userText)) return {};
     return {
       injectSteps: [{
         systemMessage: {
@@ -48,12 +70,7 @@ function handleEvent(name, payload) {
   if (name === 'PostInvocation') {
     const settings = createSettingsStore().get();
     if (!settings.syncArtifactCard && !settings.inlineSummaryCard) return {};
-    const timeline = loadConversationTimeline({
-      conversationId: payload.conversationId,
-      artifactDirectoryPath: payload.artifactDirectoryPath,
-      workspaceRoot: payload.cwd || payload.workspacePaths?.[0] || '',
-      onlyLatest: true,
-    });
+    const timeline = loadLatestHookTimeline(payload);
     const currentTurn = timeline.turns?.at(-1);
     if (!currentTurn || !Array.isArray(currentTurn.files) || currentTurn.files.length === 0) return {};
 
@@ -96,12 +113,7 @@ function handleEvent(name, payload) {
     }
     const settings = createSettingsStore().get();
     if (settings.syncArtifactCard) {
-      const timeline = loadConversationTimeline({
-        conversationId: payload.conversationId,
-        artifactDirectoryPath: payload.artifactDirectoryPath,
-        workspaceRoot: payload.cwd || payload.workspacePaths?.[0] || '',
-        onlyLatest: true,
-      });
+      const timeline = loadLatestHookTimeline(payload);
       const richTurn = timeline.turns.find((t) => t.turnKey === turn.turnKey) || turn;
       trySyncArtifact({
         conversationId: payload.conversationId,
